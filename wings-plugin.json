@@ -1,7 +1,7 @@
 {
   "id": "cyclops",
   "name": "Cyclops",
-  "version": "0.9.8",
+  "version": "0.9.9",
   "minWingsVersion": "0.2.17",
   "description": "Track, edit and delete time in Cyclops from a sidebar or a quick popover, and let Claude do the same.",
   "api": 1,
@@ -18,6 +18,7 @@
     ]
   },
   "contributes": {
+    "mcpInstructions": "Cyclops time tracking: run these in Bash. `wings cyclops running_timers`, `wings cyclops list_projects`, `wings cyclops start_timer projectId=<id> task=<what>`, `wings cyclops stop_timer`, `wings cyclops list_entries from=YYYY-MM-DD to=YYYY-MM-DD`, `wings cyclops update_entry entryId=<id> task=… projectId=… startedAt=… endedAt=…` (ISO 8601 with offset), `wings cyclops delete_entry entryId=<id>` (permanent). Use them when the user asks to track, log or fix time.",
     "sidebars": [
       {
         "id": "tracker",
@@ -34,6 +35,7 @@
     "mcpTools": [
       {
         "name": "list_projects",
+        "cliOnly": true,
         "description": "Lists the Cyclops projects you can track time on, with each project's id and client.",
         "inputSchema": {
           "type": "object",
@@ -43,6 +45,7 @@
       },
       {
         "name": "running_timers",
+        "cliOnly": true,
         "description": "Lists your running Cyclops timers with their id, project, task and start time.",
         "inputSchema": {
           "type": "object",
@@ -52,6 +55,7 @@
       },
       {
         "name": "start_timer",
+        "cliOnly": true,
         "description": "Starts a Cyclops timer. Get the projectId from list_projects.",
         "inputSchema": {
           "type": "object",
@@ -75,6 +79,7 @@
       },
       {
         "name": "stop_timer",
+        "cliOnly": true,
         "description": "Stops your running Cyclops timer. Pass timerId when more than one runs.",
         "inputSchema": {
           "type": "object",
@@ -89,6 +94,7 @@
       },
       {
         "name": "list_entries",
+        "cliOnly": true,
         "description": "Lists your Cyclops time entries between two days, with each entry's id, task, project, client, start, end and minutes. A running timer has no end. Use it to find the entryId for update_entry and delete_entry.",
         "inputSchema": {
           "type": "object",
@@ -109,6 +115,7 @@
       },
       {
         "name": "update_entry",
+        "cliOnly": true,
         "description": "Changes a Cyclops time entry or running timer. Pass only the fields to change. Get the entryId from list_entries or running_timers.",
         "inputSchema": {
           "type": "object",
@@ -147,6 +154,7 @@
       },
       {
         "name": "delete_entry",
+        "cliOnly": true,
         "description": "Permanently deletes a Cyclops time entry, or a running timer without saving its time. This can't be undone. Get the entryId from list_entries or running_timers.",
         "inputSchema": {
           "type": "object",
