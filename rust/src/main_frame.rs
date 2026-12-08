@@ -61,11 +61,13 @@ async fn label() -> Result<(), String> {
         PROJECTS.with(|projects| *projects.borrow_mut() = None);
         MISSING.with(|missing| missing.borrow_mut().clear());
         host::set_sidebar_label("tracker", None, &[]);
+        host::set_dock_status(None, &Value::Null);
         return Ok(());
     }
     let timers = entries(get("/time-entries/timers").await?);
     let Some(first) = timers.iter().min_by(|a, b| dates::parse(&a.started_at).total_cmp(&dates::parse(&b.started_at))) else {
         host::set_sidebar_label("tracker", None, &[]);
+        host::set_dock_status(None, &Value::Null);
         return Ok(());
     };
     let known = PROJECTS.with(|projects| {
@@ -97,7 +99,25 @@ async fn label() -> Result<(), String> {
     }
     rows.extend([("Task", task.as_str()), ("Project", project.as_str()), ("Started", started.as_str()), ("Today", total.as_str())]);
     host::set_sidebar_label("tracker", Some(&format!("{}:{:02}", minutes / 60, minutes % 60)), &rows);
+    host::set_dock_status(None, &dock(&task, &project, dates::parse(&first.started_at) as i64, &started, &total, timers.len()));
     Ok(())
+}
+
+/// The running timer on Cyclops' icon in the sidebar's plugin line, where Wings shows plugins once the title bar's
+/// buttons are gone: the working dot, and a card with the timer counting up from `since` (epoch ms).
+fn dock(task: &str, project: &str, since: i64, started: &str, today: &str, timers: usize) -> Value {
+    let detail = if timers > 1 { format!("{task} · {timers} timers running") } else { task.to_owned() };
+    json!({
+        "value": "Running",
+        "tone": "info",
+        "working": true,
+        "detail": detail,
+        "rows": [
+            { "label": project, "value": "Running", "working": true, "since": since },
+            { "label": "Started", "value": started },
+            { "label": "Today", "value": today },
+        ],
+    })
 }
 
 /// The running timer on the clock button, with details when you point at it. A failure leaves the label as it is.
@@ -304,4 +324,18 @@ pub fn start() {
     // background: the label is checked again the moment you come back.
     poll::while_focused(30_000, false, refresh_label);
     register_tools();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A running timer shows as working on the plugin line, counting up from its start, as the title bar's label did.
+    #[test]
+    fn a_running_timer_is_working_on_the_plugin_line() {
+        let status = dock("Writing docs", "Website · Acme", 1_000, "09:12", "3:05", 1);
+        assert_eq!((status["working"].as_bool(), status["tone"].as_str(), status["detail"].as_str()), (Some(true), Some("info"), Some("Writing docs")));
+        assert_eq!(status["rows"][0]["since"], 1_000);
+        assert_eq!(dock("Writing docs", "Website", 0, "", "", 2)["detail"], "Writing docs · 2 timers running");
+    }
 }

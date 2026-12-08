@@ -133,8 +133,8 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "wings-plugin"
-version = "0.1.0"
-source = "git+https://github.com/josippapez/Wings?rev=4f06883c#4f06883c1174a1df5906f21e66a29d2344765bac"
+version = "0.2.0"
+source = "git+https://github.com/josippapez/Wings?rev=a8342402#a8342402ba0c5f71dcbc4aac14b83ad72ad82fb5"
 dependencies = [
  "serde_json",
 ]
