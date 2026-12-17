@@ -14,7 +14,7 @@ mod fake;
 mod main_frame;
 mod view;
 
-use dates::{add_days, at_time, clock_time, day_of, monday_of, today, week_start};
+use dates::{Style, add_days, at_time, clock_time, day_label, day_of, duration, monday_of, today, week_start};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
@@ -61,10 +61,11 @@ pub enum Phase {
     Ready,
 }
 
-/// The popover's form: a timer, or with `manual` an entry today from `start` to `end` (HH:MM).
+/// The composer: a timer, or with `manual` an entry on `day` (today when empty) from `start` to `end` (HH:MM).
 #[derive(Default)]
 pub struct Adding {
     pub manual: bool,
+    pub day: String,
     pub start: String,
     pub end: String,
 }
@@ -83,6 +84,8 @@ pub struct Draft {
     pub id: String,
     pub running: bool,
     pub day: String,
+    /// The day it started on when the form opened, to tell a move.
+    pub was: String,
     pub task: String,
     pub project_id: String,
     pub start: String,
@@ -109,13 +112,14 @@ pub struct State {
     pub editing: Option<Draft>,
     pub confirming: Option<String>,
     pub adding: Adding,
+    /// What the last action did that the error line doesn't say, like a move to another day. The next action clears it.
+    pub notice: Option<String>,
     /// The token being typed in the connect form.
     pub token: String,
     /// What is typed in a project picker since it took the keyboard, by the picker's name.
     pub searches: HashMap<&'static str, String>,
     /// The Monday being fetched. One week loads at a time.
     loading_week: Option<String>,
-    ticking: bool,
 }
 
 thread_local! {
@@ -301,21 +305,7 @@ async fn refresh(shown: bool) -> Result<(), Failure> {
             s.weeks.insert(monday, older);
         }
     });
-    tick();
     Ok(())
-}
-
-/// Running clocks show each second: the page is built again while a timer runs, and not otherwise.
-fn tick() {
-    if with(|s| s.timers.is_empty() || std::mem::replace(&mut s.ticking, true)) {
-        return;
-    }
-    task::spawn(async {
-        while with(|s| !s.timers.is_empty()) {
-            host::sleep(1000).await;
-        }
-        with(|s| s.ticking = false);
-    });
 }
 
 /// Fetches the week on screen unless it's loaded, or failed until you try again.
@@ -373,6 +363,7 @@ fn act(key: impl Into<String>, action: impl Future<Output = Result<(), Failure>>
     with(|s| {
         s.busy.insert(key.clone());
         s.error = None;
+        s.notice = None;
     });
     task::spawn(async move {
         let result = async {
@@ -413,9 +404,60 @@ pub fn start_timer() {
     });
 }
 
-/// The popover's manual entry: today, from the form's start to its end.
+/// The day the composer's manual entry is for.
+pub fn adding_day(state: &State) -> String {
+    if state.adding.day.is_empty() { today() } else { state.adding.day.clone() }
+}
+
+/// Moves the composer's day by `by` days, never past today.
+pub fn shift_adding_day(by: i64) {
+    with(|s| {
+        let day = add_days(&adding_day(s), by);
+        if day <= today() {
+            s.adding.day = if day == today() { String::new() } else { day };
+        }
+    });
+}
+
+/// Moves the edited entry's day by `by` days, never past today.
+pub fn shift_draft_day(by: i64) {
+    with(|s| {
+        if let Some(draft) = &mut s.editing {
+            let day = add_days(&draft.day, by);
+            if day <= today() {
+                draft.day = day;
+            }
+        }
+    });
+}
+
+/// The start and end of times (HH:MM) on `day`. An end at or before the start is on the next day, as in the Cyclops web
+/// app.
+pub fn span(day: &str, start: &str, end: &str) -> (Option<f64>, Option<f64>) {
+    let first = (!start.is_empty()).then(|| at_time(day, start));
+    let last = (!start.is_empty() && !end.is_empty()).then(|| at_time(&if end <= start { add_days(day, 1) } else { day.to_owned() }, end));
+    (first, last)
+}
+
+/// A day as "Tue 15 Dec", with the year when it isn't this one.
+pub fn day_text(day: &str) -> String {
+    day_label(day, Some(Style::Short), Some(Style::Short), !day.starts_with(&today()[..4]))
+}
+
+/// The duration of a start and end, with the day an overnight one ends on. Empty while either is missing or they are equal.
+pub fn span_hint(day: &str, start: &str, end: &str) -> String {
+    match span(day, start, end) {
+        (Some(start_at), Some(end_at)) if end != start => {
+            let ends = if end < start { format!(", ends {}", day_text(&add_days(day, 1))) } else { String::new() };
+            format!("{}{ends}", duration((end_at - start_at) / 60_000.0))
+        }
+        _ => String::new(),
+    }
+}
+
+/// The composer's manual entry: on its day, from the form's start to its end.
 pub fn add_entry() {
-    let body = with(|s| {
+    let made = with(|s| {
         if s.project_id.is_empty() {
             return None;
         }
@@ -423,16 +465,20 @@ pub fn add_entry() {
             s.error = Some("Enter a start and an end time.".into());
             return None;
         }
-        if s.adding.end <= s.adding.start {
-            s.error = Some("The end time must be after the start.".into());
+        if s.adding.end == s.adding.start {
+            s.error = Some("The end time must differ from the start.".into());
             return None;
         }
+        let day = adding_day(s);
+        let (Some(start), Some(end)) = span(&day, &s.adding.start, &s.adding.end) else {
+            return None;
+        };
         let mut body = timer_body(&s.project_id, &s.task);
-        body["startedAt"] = dates::iso(at_time(&today(), &s.adding.start)).into();
-        body["endedAt"] = dates::iso(at_time(&today(), &s.adding.end)).into();
-        Some(body)
+        body["startedAt"] = dates::iso(start).into();
+        body["endedAt"] = dates::iso(end).into();
+        Some((body, day))
     });
-    let Some(body) = body else {
+    let Some((body, day)) = made else {
         return;
     };
     act("add", async move {
@@ -441,9 +487,20 @@ pub fn add_entry() {
             s.task.clear();
             s.adding.start.clear();
             s.adding.end.clear();
+            s.notice = Some(moved_notice("Added to", &day));
         });
+        // The sidebar shows the day it went to.
+        if !cfg!(feature = "popover") {
+            show(Some(day));
+        }
         Ok(())
     });
+}
+
+/// "Moved to Tue 15 Dec." The popover adds where the day shows.
+fn moved_notice(verb: &str, day: &str) -> String {
+    let rest = if cfg!(feature = "popover") && day != today() { " It shows in the sidebar." } else { "" };
+    format!("{verb} {}.{rest}", day_text(day))
 }
 
 /// A timer's project and task, as Cyclops takes them. It refuses empty fields, so a blank task is left out.
@@ -526,6 +583,7 @@ pub fn open_edit(entry: &Entry) {
         id: entry.id.clone(),
         running: entry.ended_at.is_none(),
         day: day_of(dates::parse(&entry.started_at)),
+        was: day_of(dates::parse(&entry.started_at)),
         task: entry.task.clone().unwrap_or_default(),
         project_id: entry.project_id.clone(),
         start: clock_time(&entry.started_at),
@@ -535,6 +593,7 @@ pub fn open_edit(entry: &Entry) {
         s.editing = Some(draft);
         s.confirming = None;
         s.error = None;
+        s.notice = None;
     });
 }
 
@@ -547,10 +606,25 @@ pub fn close_edit() {
 
 /// The draft's start and end. An end at or before the start is on the next day, as in the Cyclops web app.
 pub fn range(draft: &Draft) -> (Option<f64>, Option<f64>) {
-    let start = (!draft.start.is_empty()).then(|| at_time(&draft.day, &draft.start));
-    let end = (!draft.start.is_empty() && !draft.end.is_empty())
-        .then(|| at_time(&if draft.end <= draft.start { add_days(&draft.day, 1) } else { draft.day.clone() }, &draft.end));
-    (start, end)
+    span(&draft.day, &draft.start, &draft.end)
+}
+
+/// What the edit form says under its times, and whether that is a reason not to save.
+pub fn edit_hint(draft: &Draft) -> (String, bool) {
+    let (start, end) = range(draft);
+    if draft.running {
+        return match start {
+            None => ("Enter a start, like 09:30.".into(), true),
+            Some(start) if start > host::now() => ("A running timer can't start in the future.".into(), true),
+            Some(_) if draft.day == today() => (format!("Running since {}", draft.start), false),
+            Some(_) => (format!("Running since {}, {}", draft.start, day_text(&draft.day)), false),
+        };
+    }
+    match (start, end) {
+        (Some(_), Some(_)) if draft.end == draft.start => ("The end must differ from the start.".into(), true),
+        (Some(_), Some(_)) => (span_hint(&draft.day, &draft.start, &draft.end), false),
+        _ => ("Enter a start and an end, like 09:30.".into(), true),
+    }
 }
 
 /// What the draft changes, as PATCH /time-entries/:id takes it.
@@ -598,13 +672,29 @@ pub fn save(entry: &Entry) {
         return close_edit();
     }
     let id = entry.id.clone();
+    let moved = (draft.day != draft.was).then(|| (draft.day.clone(), draft.running));
     act(format!("save:{id}"), async move {
         api(format!("/time-entries/{id}"), "PATCH", Some(Value::Object(body))).await?;
         with(|s| {
             if s.editing.as_ref().is_some_and(|open| open.id == id) {
                 s.editing = None;
             }
+            if let Some((day, _)) = &moved {
+                s.notice = Some(moved_notice("Moved to", day));
+            }
         });
+        if let Some((day, running)) = moved {
+            // A finished entry's new day shows. Weeks other than this one and the shown one may hold the old copy.
+            if !running && !cfg!(feature = "popover") {
+                with(|s| s.whole_week = false);
+                show(Some(day));
+            }
+            with(|s| {
+                let (current, shown) = (week_start(0), shown_week(s));
+                s.weeks.retain(|monday, _| *monday == current || *monday == shown);
+            });
+            load_week();
+        }
         Ok(())
     });
 }
@@ -614,6 +704,7 @@ pub fn open_confirm(id: String) {
         s.confirming = Some(id);
         s.editing = None;
         s.error = None;
+        s.notice = None;
     });
 }
 
@@ -656,4 +747,75 @@ pub fn start() {
     // Every minute while Wings is in front, and once when you come back to it after longer.
     poll::while_focused(60_000, false, quiet);
     task::spawn(load());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry() -> Entry {
+        Entry {
+            id: "e1".into(),
+            project_id: "p1".into(),
+            task: Some("Code review".into()),
+            started_at: "2026-12-16T22:30:00.000Z".into(),
+            ended_at: Some("2026-12-16T23:15:00.000Z".into()),
+            entry_date: "2026-12-16".into(),
+            duration_minutes: Some(45.0),
+        }
+    }
+
+    fn draft(entry: &Entry) -> Draft {
+        Draft {
+            id: entry.id.clone(),
+            running: false,
+            day: day_of(dates::parse(&entry.started_at)),
+            was: day_of(dates::parse(&entry.started_at)),
+            task: "Code review".into(),
+            project_id: "p1".into(),
+            start: clock_time(&entry.started_at),
+            end: entry.ended_at.as_deref().map(clock_time).unwrap_or_default(),
+        }
+    }
+
+    /// An entry's day could not be changed: the form had no day, so a save sent the times on the day it already had.
+    #[test]
+    fn a_draft_moved_to_an_earlier_day_sends_its_times_on_that_day() {
+        let entry = entry();
+        let mut moved = draft(&entry);
+        moved.day = "2026-12-15".into();
+        let body = changes(&entry, &moved).unwrap();
+        assert_eq!(body["startedAt"], "2026-12-15T22:30:00.000Z");
+        assert_eq!(body["endedAt"], "2026-12-15T23:15:00.000Z");
+        assert!(body.get("task").is_none());
+    }
+
+    #[test]
+    fn a_draft_left_on_its_day_sends_no_times() {
+        let entry = entry();
+        assert!(changes(&entry, &draft(&entry)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_end_before_the_start_lands_on_the_next_day() {
+        let entry = entry();
+        let mut moved = draft(&entry);
+        moved.day = "2026-12-15".into();
+        moved.end = "01:15".into();
+        assert_eq!(changes(&entry, &moved).unwrap()["endedAt"], "2026-12-16T01:15:00.000Z");
+        assert!(span_hint("2026-12-15", "22:30", "01:15").starts_with("2h 45m, ends Wed"));
+    }
+
+    #[test]
+    fn the_day_buttons_move_the_draft_back_and_never_past_today() {
+        let entry = entry();
+        let mut open = draft(&entry);
+        open.day = today();
+        open.was = today();
+        with(|s| s.editing = Some(open));
+        shift_draft_day(1);
+        assert_eq!(with(|s| s.editing.as_ref().unwrap().day.clone()), today());
+        shift_draft_day(-1);
+        assert_eq!(with(|s| s.editing.as_ref().unwrap().day.clone()), add_days(&today(), -1));
+    }
 }

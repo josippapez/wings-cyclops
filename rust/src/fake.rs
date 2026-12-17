@@ -79,6 +79,12 @@ pub async fn fetch(url: &str, method: &str, body: Option<&Value>, _bearer: Optio
                     for (key, value) in body.and_then(Value::as_object).into_iter().flatten() {
                         entry[key] = value.clone();
                     }
+                    // As Cyclops does: the day follows the start, the duration the start and end.
+                    let start = parse(entry["startedAt"].as_str().unwrap_or_default());
+                    entry["entryDate"] = day_of(start).into();
+                    if let Some(end) = entry["endedAt"].as_str() {
+                        entry["durationMinutes"] = ((parse(end) - start) / MINUTE).round().into();
+                    }
                     changed = entry.clone();
                 }
                 changed

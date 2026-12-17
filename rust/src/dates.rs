@@ -120,12 +120,6 @@ pub fn week_range(monday: &str) -> String {
     format!("{} – {}", day_label(monday, None, Some(Style::Short), other), day_label(&sunday, None, Some(Style::Short), other))
 }
 
-/// "Today", or a day like "Wed 7 Oct".
-pub fn day_name(day: &str) -> String {
-    let today = today();
-    if day == today { "Today".into() } else { day_label(day, Some(Style::Short), Some(Style::Short), !day.starts_with(&today[..4])) }
-}
-
 /// HH:MM here.
 pub fn clock_time(iso: &str) -> String {
     let minutes = (local(parse(iso)) / 60_000.0).floor() as i64;
@@ -135,11 +129,6 @@ pub fn clock_time(iso: &str) -> String {
 pub fn duration(minutes: f64) -> String {
     let (h, m) = ((minutes / 60.0).floor(), (minutes % 60.0).round());
     if h > 0.0 { format!("{h}h {m}m") } else { format!("{m}m") }
-}
-
-pub fn elapsed(started_at: &str) -> String {
-    let s = ((host::now() - parse(started_at)) / 1000.0).floor().max(0.0) as i64;
-    format!("{:02}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60)
 }
 
 pub fn running_minutes(state: &State) -> f64 {
